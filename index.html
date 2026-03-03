@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>cuentasClaras - Gastos Compartidos</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+    </style>
+</head>
+<body class="bg-neutral-50 text-slate-800">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+        
+        // --- PEGA TUS CREDENCIALES AQUÍ ---
+        const myFirebaseConfig = {
+            apiKey: "AIzaSyAlJuM9BWiZMI_grmxJDL91aFao_XM2wCQ",
+            authDomain: "gastosjuntada.firebaseapp.com",
+            projectId: "gastosjuntada",
+            storageBucket: "gastosjuntada.firebasestorage.app",
+            messagingSenderId: "611673171917",
+            appId: "1:611673171917:web:2d439d4b62682c71338684",
+            measurementId: "G-SSYR8CN8WQ"
+        };
+
+        const firebaseConfig = typeof __firebase_config !== 'undefined' 
+            ? JSON.parse(__firebase_config) 
+            : myFirebaseConfig;
+
+        let db, auth;
+        try {
+            if (!firebase.apps.length) {
+                const app = firebase.initializeApp(firebaseConfig);
+                db = firebase.firestore(app);
+                auth = firebase.auth(app);
+            } else {
+                db = firebase.firestore();
+                auth = firebase.auth();
+            }
+        } catch (e) {
+            console.error("Error al inicializar Firebase:", e.message);
+        }
+        
+        const currentAppId = typeof __app_id !== 'undefined' ? __app_id : 'mi-piggy-split-propio';
+
+        const Icon = ({ name, className }) => {
+            useEffect(() => { if (window.lucide) window.lucide.createIcons(); }, [name]);
+            return <i data-lucide={name} className={className}></i>;
+        };
+
+        function App() {
+            const [user, setUser] = useState(null);
+            const [expenses, setExpenses] = useState([]);
+            const [loading, setLoading] = useState(true);
+            const [description, setDescription] = useState('');
+            const [amount, setAmount] = useState('');
+            const [participantName, setParticipantName] = useState('');
+            const [isSubmitting, setIsSubmitting] = useState(false);
+            const [authError, setAuthError] = useState(null);
+
+            useEffect(() => {
+                const unsubscribe = auth.onAuthStateChanged(async (u) => {
+                    if (!u) {
+                        try {
+                            await auth.signInAnonymously();
+                            setAuthError(null);
+                        } catch (e) {
+                            setAuthError(e.message);
+                        }
+                    } else {
+                        setUser(u);
+                        setAuthError(null);
+                    }
+                    setLoading(false);
+                });
+                return () => unsubscribe();
+            }, []);
+
+            useEffect(() => {
+                if (!user) return;
+                const isLocal = typeof __app_id === 'undefined';
+                const collectionPath = isLocal ? 'expenses' : `artifacts/${currentAppId}/public/data/expenses`;
+                
+                const unsubscribe = db.collection(collectionPath)
+                    .onSnapshot((snapshot) => {
+                        const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                        const sorted = data.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+                        setExpenses(sorted);
+                    }, (err) => {
+                        console.error("Error Firestore:", err.message);
+                    });
+                
+                return () => unsubscribe();
+            }, [user]);
+
+            const totals = useMemo(() => {
+                const participantTotals = {};
+                let totalGlobal = 0;
+                
+                expenses.forEach(exp => {
+                    const name = (exp.userName || 'Anónimo').trim();
+                    const val = parseFloat(exp.amount) || 0;
+                    participantTotals[name] = (participantTotals[name] || 0) + val;
+                    totalGlobal += val;
+                });
+                
+                const participants = Object.keys(participantTotals);
+                const average = participants.length > 0 ? totalGlobal / participants.length : 0;
+                
+                const balances = participants.map(name => ({
+                    name, 
+                    paid: participantTotals[name], 
+                    diff: participantTotals[name] - average
+                }));
+
+                const settlements = [];
+                let dList = balances.filter(b => b.diff < -0.01).map(b => ({...b})).sort((a, b) => a.diff - b.diff);
+                let cList = balances.filter(b => b.diff > 0.01).map(b => ({...b})).sort((a, b) => b.diff - a.diff);
+                
+                let dIdx = 0, cIdx = 0;
+                while (dIdx < dList.length && cIdx < cList.length) {
+                    const amountToPay = Math.min(Math.abs(dList[dIdx].diff), cList[cIdx].diff);
+                    settlements.push({ from: dList[dIdx].name, to: cList[cIdx].name, amount: amountToPay });
+                    dList[dIdx].diff += amountToPay;
+                    cList[cIdx].diff -= amountToPay;
+                    if (Math.abs(dList[dIdx].diff) < 0.01) dIdx++;
+                    if (Math.abs(cList[cIdx].diff) < 0.01) cIdx++;
+                }
+                
+                return { totalGlobal, average, balances, settlements };
+            }, [expenses]);
+
+            const addExpense = async (e) => {
+                e.preventDefault();
+                if (!description || !amount || !participantName || !user || isSubmitting) return;
+                
+                setIsSubmitting(true);
+                try {
+                    const isLocal = typeof __app_id === 'undefined';
+                    const collectionPath = isLocal ? 'expenses' : `artifacts/${currentAppId}/public/data/expenses`;
+                    
+                    await db.collection(collectionPath).add({
+                        description, 
+                        amount: parseFloat(amount), 
+                        userName: participantName,
+                        userId: user.uid, 
+                        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+                    setDescription(''); 
+                    setAmount('');
+                } catch (e) {
+                    alert("Error al guardar: " + e.message);
+                } finally {
+                    setIsSubmitting(false);
+                }
+            };
+
+            if (loading) return (
+                <div className="flex h-screen items-center justify-center bg-white">
+                    <div className="text-center animate-pulse">
+                        <div className="bg-emerald-500 p-4 rounded-full mb-4 inline-block">
+                            <Icon name="piggy-bank" className="text-white w-8 h-8" />
+                        </div>
+                        <p className="font-bold text-slate-600">Sincronizando gastos...</p>
+                    </div>
+                </div>
+            );
+
+            return (
+                <div className="max-w-6xl mx-auto p-4 md:p-10">
+                    <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-10">
+                        <div className="flex items-center gap-4">
+                            <div className="bg-emerald-500 p-3 rounded-2xl shadow-xl shadow-emerald-200">
+                                <Icon name="piggy-bank" className="text-white w-8 h-8" />
+                            </div>
+                            <div>
+                                <h1 className="text-3xl font-black text-slate-900 tracking-tight">cuentasClaras</h1>
+                                <p className="text-slate-400 text-sm font-medium italic">Gastos compartidos sin vueltas</p>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2 self-start md:self-center">
+                            <div className={`w-2 h-2 rounded-full ${user ? 'bg-emerald-500 animate-ping' : 'bg-red-500'}`}></div>
+                            <span className="text-[11px] font-bold tracking-widest text-slate-400 uppercase">
+                                {user ? 'Nube Activa' : 'Desconectado'}
+                            </span>
+                        </div>
+                    </header>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+                        {/* COLUMNA IZQUIERDA: FORM Y HISTORIAL */}
+                        <div className="lg:col-span-7 space-y-8">
+                            <section className="bg-white p-8 rounded-[2.5rem] border border-slate-100 shadow-2xl shadow-slate-200/50">
+                                <h2 className="text-xl font-bold mb-6 flex items-center gap-3 text-slate-800">
+                                    <div className="bg-emerald-50 p-2 rounded-lg"><Icon name="plus" className="text-emerald-600 w-5 h-5" /></div>
+                                    Nuevo Gasto
+                                </h2>
+                                <form onSubmit={addExpense} className="space-y-4">
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <div className="space-y-1">
+                                            <label className="text-xs font-bold text-slate-400 ml-1 uppercase">¿Quién?</label>
+                                            <input placeholder="Ej: Mati" className="w-full p-4 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-emerald-500 font-medium" value={participantName} onChange={e => setParticipantName(e.target.value)} required />
+                                        </div>
+                                        <div className="space-y-1">
+                                            <label className="text-xs font-bold text-slate-400 ml-1 uppercase">¿Qué compró?</label>
+                                            <input placeholder="Ej: Bebidas" className="w-full p-4 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-emerald-500 font-medium" value={description} onChange={e => setDescription(e.target.value)} required />
+                                        </div>
+                                    </div>
+                                    <div className="space-y-1">
+                                        <label className="text-xs font-bold text-slate-400 ml-1 uppercase">Monto</label>
+                                        <div className="relative">
+                                            <span className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xl">$</span>
+                                            <input type="number" placeholder="0" className="w-full p-4 pl-10 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-emerald-500 text-xl font-black" value={amount} onChange={e => setAmount(e.target.value)} required />
+                                        </div>
+                                    </div>
+                                    <button disabled={isSubmitting} className="w-full bg-slate-900 text-white font-bold py-5 rounded-2xl hover:bg-slate-800 transition-all shadow-xl shadow-slate-200 active:scale-[0.98] disabled:bg-slate-300 text-lg">
+                                        {isSubmitting ? 'Guardando...' : 'Registrar Gasto'}
+                                    </button>
+                                </form>
+                            </section>
+
+                            <section className="space-y-4">
+                                <h2 className="text-sm font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                                    <Icon name="history" className="w-4 h-4" /> Historial Reciente
+                                </h2>
+                                <div className="space-y-3">
+                                    {expenses.map(exp => (
+                                        <div key={exp.id} className="bg-white p-5 rounded-3xl border border-slate-100 flex justify-between items-center shadow-sm hover:shadow-md transition-shadow">
+                                            <div className="flex items-center gap-4">
+                                                <div className="w-12 h-12 bg-emerald-50 rounded-2xl flex items-center justify-center font-black text-emerald-600">
+                                                    {exp.userName ? exp.userName[0].toUpperCase() : '?'}
+                                                </div>
+                                                <div>
+                                                    <p className="font-bold text-slate-800 text-lg">{exp.description}</p>
+                                                    <p className="text-xs text-slate-400 font-bold uppercase tracking-tighter">Pagó {exp.userName}</p>
+                                                </div>
+                                            </div>
+                                            <span className="font-black text-xl text-slate-900">${parseFloat(exp.amount).toLocaleString()}</span>
+                                        </div>
+                                    ))}
+                                    {expenses.length === 0 && (
+                                        <div className="text-center py-20 bg-white rounded-[2.5rem] border-2 border-dashed border-slate-100 text-slate-300 font-medium">Aún no hay movimientos</div>
+                                    )}
+                                </div>
+                            </section>
+                        </div>
+
+                        {/* COLUMNA DERECHA: TOTALES Y LIQUIDACION */}
+                        <div className="lg:col-span-5 space-y-8">
+                            {/* TARJETA TOTAL */}
+                            <div className="bg-emerald-600 p-8 rounded-[2.5rem] text-white shadow-2xl shadow-emerald-200 relative overflow-hidden">
+                                <div className="absolute -right-10 -top-10 bg-emerald-500 w-40 h-40 rounded-full opacity-50"></div>
+                                <p className="text-emerald-100 text-sm font-bold uppercase tracking-widest mb-1 relative z-10">Total Acumulado</p>
+                                <h3 className="text-5xl font-black mb-6 relative z-10">${totals.totalGlobal.toLocaleString()}</h3>
+                                <div className="bg-white/10 backdrop-blur-md p-4 rounded-2xl border border-white/20 relative z-10">
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-xs text-emerald-50 font-medium uppercase">Promedio por cabeza:</span>
+                                        <span className="text-xl font-black">${totals.average.toLocaleString(undefined, {maximumFractionDigits: 0})}</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* ESTADO POR PERSONA */}
+                            <section className="bg-white p-8 rounded-[2.5rem] border border-slate-100 shadow-xl shadow-slate-200/50">
+                                <h2 className="text-xl font-bold mb-6 flex items-center gap-3 text-slate-800">
+                                    <div className="bg-amber-50 p-2 rounded-lg"><Icon name="users" className="text-amber-600 w-5 h-5" /></div>
+                                    Balances Individuales
+                                </h2>
+                                <div className="space-y-4">
+                                    {totals.balances.length === 0 ? (
+                                        <p className="text-slate-300 italic text-center text-sm">Sin participantes aún</p>
+                                    ) : (
+                                        totals.balances.map((b, i) => (
+                                            <div key={i} className="flex flex-col gap-2 p-4 rounded-2xl bg-slate-50/50 border border-slate-100">
+                                                <div className="flex justify-between items-center">
+                                                    <span className="font-bold text-slate-700 capitalize">{b.name}</span>
+                                                    <span className="text-xs font-bold text-slate-400">Puso: ${b.paid.toLocaleString()}</span>
+                                                </div>
+                                                <div className="flex items-center gap-3">
+                                                    <div className="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden">
+                                                        <div 
+                                                            className={`h-full rounded-full ${b.diff >= 0 ? 'bg-emerald-500' : 'bg-red-400'}`}
+                                                            style={{width: `${Math.min(100, (b.paid / (totals.totalGlobal || 1)) * 200)}%`}}
+                                                        ></div>
+                                                    </div>
+                                                    <span className={`text-sm font-black whitespace-nowrap ${b.diff >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
+                                                        {b.diff >= 0 ? `+ $${b.diff.toLocaleString(undefined, {maximumFractionDigits: 0})}` : `- $${Math.abs(b.diff).toLocaleString(undefined, {maximumFractionDigits: 0})}`}
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </section>
+
+                            {/* QUIEN LE PAGA A QUIEN */}
+                            <section className="bg-white p-8 rounded-[2.5rem] border border-slate-100 shadow-xl shadow-slate-200/50">
+                                <h2 className="text-xl font-bold mb-6 flex items-center gap-3 text-slate-800">
+                                    <div className="bg-blue-50 p-2 rounded-lg"><Icon name="send" className="text-blue-600 w-5 h-5" /></div>
+                                    Liquidación (Transferencias)
+                                </h2>
+                                <div className="space-y-4">
+                                    {totals.settlements.length === 0 ? (
+                                        <div className="text-center py-6 bg-blue-50/30 rounded-2xl border border-dashed border-blue-100">
+                                            <p className="text-blue-400 text-sm font-bold">¡Cuentas claras! Nadie debe nada.</p>
+                                        </div>
+                                    ) : (
+                                        totals.settlements.map((s, i) => (
+                                            <div key={i} className="bg-gradient-to-r from-blue-50 to-indigo-50 p-5 rounded-2xl border border-blue-100 flex items-center justify-between shadow-sm">
+                                                <div className="text-center">
+                                                    <p className="text-[10px] font-black text-blue-400 uppercase mb-1">Debe pagar</p>
+                                                    <span className="font-black text-slate-700 capitalize text-base">{s.from}</span>
+                                                </div>
+                                                <div className="flex-1 flex flex-col items-center px-4">
+                                                    <div className="w-full h-[2px] bg-blue-200 relative mb-1">
+                                                        <div className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2"><Icon name="chevron-right" className="w-4 h-4 text-blue-300" /></div>
+                                                    </div>
+                                                    <span className="font-black text-blue-700 text-lg">${s.amount.toLocaleString(undefined, {maximumFractionDigits: 0})}</span>
+                                                </div>
+                                                <div className="text-center">
+                                                    <p className="text-[10px] font-black text-blue-400 uppercase mb-1">Recibe</p>
+                                                    <span className="font-black text-slate-700 capitalize text-base">{s.to}</span>
+                                                </div>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </section>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>

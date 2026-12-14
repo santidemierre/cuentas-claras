@@ -544,19 +544,19 @@
                                 </h2>
                                 <div className="space-y-3">
                                     {expenses.map(exp => (
-                                        <div key={exp.id} className="group bg-white p-5 rounded-3xl border border-slate-100 flex justify-between items-center shadow-sm hover:shadow-md transition-all">
-                                            <div className="flex items-center gap-4">
-                                                <div className="w-12 h-12 bg-emerald-50 rounded-2xl flex items-center justify-center font-black text-emerald-600">
+                                        <div key={exp.id} className="group bg-white p-4 sm:p-5 rounded-3xl border border-slate-100 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 shadow-sm hover:shadow-md transition-all">
+                                            <div className="min-w-0 flex items-center gap-3 sm:gap-4">
+                                                <div className="w-12 h-12 shrink-0 bg-emerald-50 rounded-2xl flex items-center justify-center font-black text-emerald-600">
                                                     {exp.userName ? exp.userName[0].toUpperCase() : '?'}
                                                 </div>
-                                                <div>
-                                                    <p className="font-bold text-slate-800 text-lg">{exp.description}</p>
-                                                    <p className="text-xs text-slate-400 font-bold uppercase tracking-tighter">Pagó {exp.userName}</p>
+                                                <div className="min-w-0">
+                                                    <p className="break-words font-bold text-slate-800 text-lg">{exp.description}</p>
+                                                    <p className="break-words text-xs text-slate-400 font-bold uppercase tracking-tighter">Pagó {exp.userName}</p>
                                                 </div>
                                             </div>
-                                            <div className="flex items-center gap-4">
-                                                <span className="font-black text-xl text-slate-900 mr-2">${parseFloat(exp.amount).toLocaleString()}</span>
-                                                <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                                            <div className="flex w-full items-center justify-between gap-3 border-t border-slate-100 pt-3 sm:w-auto sm:justify-end sm:border-0 sm:pt-0 sm:gap-4">
+                                                <span className="font-black text-xl text-slate-900 whitespace-nowrap">${parseFloat(exp.amount).toLocaleString()}</span>
+                                                <div className="flex gap-2 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
                                                     <button onClick={() => startEdit(exp)} className="p-2 bg-slate-100 hover:bg-amber-100 text-slate-400 hover:text-amber-600 rounded-xl transition-colors">
                                                         <Icon name="edit-2" className="w-4 h-4" />
                                                     </button>
@@ -637,30 +637,34 @@
                                         totals.settlements.map((s) => {
                                             const isSettled = settledPayments[s.id] || false;
                                             return (
-                                                <div key={s.id} className={`group relative transition-all duration-300 p-5 rounded-2xl border ${isSettled ? 'bg-emerald-50 border-emerald-100 opacity-75' : 'bg-gradient-to-r from-blue-50 to-indigo-50 border-blue-100'} flex items-center justify-between shadow-sm overflow-hidden`}>
-                                                    <div className="text-center min-w-[70px] relative z-10">
-                                                        <p className={`text-[10px] font-black uppercase mb-1 ${isSettled ? 'text-emerald-400' : 'text-blue-400'}`}>Debe pagar</p>
-                                                        <span className={`font-black capitalize text-base ${isSettled ? 'text-emerald-800' : 'text-slate-700'}`}>{s.from}</span>
-                                                    </div>
-                                                    <div className="flex-1 flex flex-col items-center px-4 relative z-10">
-                                                        <div className={`w-full h-[2px] relative mb-1 ${isSettled ? 'bg-emerald-200' : 'bg-blue-200'}`}>
-                                                            {!isSettled && <div className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2"><Icon name="chevron-right" className="w-4 h-4 text-blue-300" /></div>}
+                                                <div key={s.id} className={`group relative transition-all duration-300 p-4 sm:p-5 rounded-2xl border ${isSettled ? 'bg-emerald-50 border-emerald-100 opacity-75' : 'bg-gradient-to-r from-blue-50 to-indigo-50 border-blue-100'} flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-0 shadow-sm overflow-hidden`}>
+                                                    <div className="relative z-10 flex w-full min-w-0 items-center justify-between gap-2 sm:flex-1">
+                                                        <div className="min-w-0 flex-1 text-center">
+                                                            <p className={`text-[10px] font-black uppercase mb-1 ${isSettled ? 'text-emerald-400' : 'text-blue-400'}`}>Debe pagar</p>
+                                                            <span className={`break-words font-black capitalize text-base ${isSettled ? 'text-emerald-800' : 'text-slate-700'}`}>{s.from}</span>
                                                         </div>
-                                                        <span className={`font-black text-lg ${isSettled ? 'text-emerald-700 line-through' : 'text-blue-700'}`}>
-                                                            ${s.amount.toLocaleString(undefined, {maximumFractionDigits: 0})}
-                                                        </span>
-                                                        {isSettled && <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-widest">¡Pagado!</span>}
-                                                    </div>
-                                                    <div className="text-center min-w-[70px] relative z-10">
-                                                        <p className={`text-[10px] font-black uppercase mb-1 ${isSettled ? 'text-emerald-400' : 'text-blue-400'}`}>Recibe</p>
-                                                        <span className={`font-black capitalize text-base ${isSettled ? 'text-emerald-800' : 'text-slate-700'}`}>{s.to}</span>
+                                                        <div className="relative z-10 flex min-w-0 flex-1 flex-col items-center px-1 sm:px-4">
+                                                            <div className={`w-full h-[2px] relative mb-1 ${isSettled ? 'bg-emerald-200' : 'bg-blue-200'}`}>
+                                                                {!isSettled && <div className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2"><Icon name="chevron-right" className="w-4 h-4 text-blue-300" /></div>}
+                                                            </div>
+                                                            <span className={`font-black text-lg ${isSettled ? 'text-emerald-700 line-through' : 'text-blue-700'}`}>
+                                                                ${s.amount.toLocaleString(undefined, {maximumFractionDigits: 0})}
+                                                            </span>
+                                                            {isSettled && <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-widest">¡Pagado!</span>}
+                                                        </div>
+                                                        <div className="min-w-0 flex-1 text-center">
+                                                            <p className={`text-[10px] font-black uppercase mb-1 ${isSettled ? 'text-emerald-400' : 'text-blue-400'}`}>Recibe</p>
+                                                            <span className={`break-words font-black capitalize text-base ${isSettled ? 'text-emerald-800' : 'text-slate-700'}`}>{s.to}</span>
+                                                        </div>
                                                     </div>
                                                     
                                                     <button 
                                                         onClick={() => toggleSettlement(s.id)}
-                                                        className={`ml-4 p-2 rounded-xl transition-all ${isSettled ? 'bg-emerald-500 text-white' : 'bg-white text-blue-400 hover:text-emerald-500 shadow-sm'}`}
+                                                        aria-label={isSettled ? 'Marcar pago como pendiente' : 'Marcar pago como pagado'}
+                                                        className={`flex w-full shrink-0 items-center justify-center gap-2 rounded-xl p-3 transition-all sm:ml-4 sm:w-auto sm:p-2 ${isSettled ? 'bg-emerald-500 text-white' : 'bg-white text-blue-400 hover:text-emerald-500 shadow-sm'}`}
                                                     >
                                                         <Icon name={isSettled ? "check-circle-2" : "circle"} className="w-6 h-6" />
+                                                        <span className="text-sm font-bold sm:hidden">{isSettled ? 'Pago confirmado' : 'Marcar como pagado'}</span>
                                                     </button>
                                                 </div>
                                             );

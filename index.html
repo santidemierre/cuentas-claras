@@ -51,6 +51,54 @@
             return <i data-lucide={name} className={className}></i>;
         };
 
+        const cleanName = (name) => name.trim().replace(/\s+/g, ' ');
+        const nameKey = (name) => cleanName(name).toLocaleLowerCase('es');
+        const participantId = (name) => `person-${encodeURIComponent(nameKey(name))}`;
+
+        const mergeNames = (...lists) => {
+            const names = new Map();
+            lists.flat().forEach(name => {
+                const cleaned = cleanName(name);
+                if (cleaned && !names.has(nameKey(cleaned))) names.set(nameKey(cleaned), cleaned);
+            });
+            return [...names.values()];
+        };
+
+        function calculateTotals(expenses, participantNames) {
+            const names = mergeNames(participantNames, expenses.map(exp => exp.userName || 'Anónimo'));
+            const participantTotals = new Map(names.map(name => [nameKey(name), 0]));
+            let totalGlobal = 0;
+            expenses.forEach(exp => {
+                const key = nameKey(exp.userName || 'Anónimo');
+                const val = parseFloat(exp.amount) || 0;
+                participantTotals.set(key, participantTotals.get(key) + val);
+                totalGlobal += val;
+            });
+            const average = names.length ? totalGlobal / names.length : 0;
+            const balances = names.map(name => ({
+                name,
+                paid: participantTotals.get(nameKey(name)),
+                diff: participantTotals.get(nameKey(name)) - average
+            }));
+            const settlements = [];
+            const debtors = balances.filter(b => b.diff < -0.01).map(b => ({...b})).sort((a, b) => a.diff - b.diff);
+            const creditors = balances.filter(b => b.diff > 0.01).map(b => ({...b})).sort((a, b) => b.diff - a.diff);
+            let dIdx = 0, cIdx = 0;
+            while (dIdx < debtors.length && cIdx < creditors.length) {
+                const amountToPay = Math.min(Math.abs(debtors[dIdx].diff), creditors[cIdx].diff);
+                const settlementId = `${debtors[dIdx].name}-${creditors[cIdx].name}`.replace(/\s+/g, '').toLowerCase();
+                settlements.push({
+                    id: settlementId, from: debtors[dIdx].name,
+                    to: creditors[cIdx].name, amount: amountToPay
+                });
+                debtors[dIdx].diff += amountToPay;
+                creditors[cIdx].diff -= amountToPay;
+                if (Math.abs(debtors[dIdx].diff) < 0.01) dIdx++;
+                if (Math.abs(creditors[cIdx].diff) < 0.01) cIdx++;
+            }
+            return { totalGlobal, average, balances, settlements };
+        }
+
         function App() {
             const [user, setUser] = useState(null);
             const [expenses, setExpenses] = useState([]);
@@ -62,6 +110,13 @@
             const [isSubmitting, setIsSubmitting] = useState(false);
             const [editingId, setEditingId] = useState(null);
             const [showResetModal, setShowResetModal] = useState(false);
+            const [participants, setParticipants] = useState([]);
+            const [groups, setGroups] = useState([]);
+            const [namesInput, setNamesInput] = useState('');
+            const [groupName, setGroupName] = useState('');
+            const [selectedGroup, setSelectedGroup] = useState('');
+            const [notice, setNotice] = useState(null);
+            const [dataReady, setDataReady] = useState(false);
 
             // Manejo de Autenticación - Regla 3: Auth antes de Queries
             useEffect(() => {
@@ -94,10 +149,23 @@
             const settlementsPath = useMemo(() => {
                 return `artifacts/${currentAppId}/public/data/settlements`;
             }, []);
+            const participantsPath = `artifacts/${currentAppId}/public/data/participants`;
+            const groupsPath = `artifacts/${currentAppId}/public/data/groups`;
+
+            const reportError = (message, error) => {
+                console.error(message, error?.message || '');
+                setNotice({ type: 'error', text: message });
+            };
 
             // Suscripción a datos - Guardada por estado de usuario
             useEffect(() => {
                 if (!user) return;
+                setDataReady(false);
+                const ready = new Set();
+                const markReady = (source) => {
+                    ready.add(source);
+                    if (ready.size === 3) setDataReady(true);
+                };
                 
                 // Expenses Snapshot
                 const unsubExpenses = db.collection(collectionPath)
@@ -110,8 +178,9 @@
                             return dateB - dateA;
                         });
                         setExpenses(sorted);
+                        markReady('expenses');
                     }, (error) => {
-                        console.error("Error en snapshot de gastos:", error.message);
+                        reportError("No se pudieron cargar los gastos. Recargá para reintentar.", error);
                     });
 
                 // Settlements Snapshot
@@ -123,81 +192,152 @@
                         });
                         setSettledPayments(data);
                     }, (error) => {
-                        console.error("Error en snapshot de liquidaciones:", error.message);
+                        reportError("No se pudieron cargar los estados de pago.", error);
                     });
-                
-                return () => { unsubExpenses(); unsubSettlements(); };
-            }, [user, collectionPath, settlementsPath]);
+                const unsubParticipants = db.collection(participantsPath).onSnapshot(snapshot => {
+                    setParticipants(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+                    markReady('participants');
+                }, error => reportError("No se pudieron cargar los participantes. Recargá para reintentar.", error));
+                const unsubGroups = db.collection(groupsPath).onSnapshot(snapshot => {
+                    setGroups(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
+                        .sort((a, b) => a.name.localeCompare(b.name, 'es')));
+                    markReady('groups');
+                }, error => reportError("No se pudieron cargar los grupos. Recargá para reintentar.", error));
 
-            const totals = useMemo(() => {
-                const participantTotals = {};
-                let totalGlobal = 0;
-                
-                expenses.forEach(exp => {
-                    const name = (exp.userName || 'Anónimo').trim();
-                    const val = parseFloat(exp.amount) || 0;
-                    participantTotals[name] = (participantTotals[name] || 0) + val;
-                    totalGlobal += val;
+                return () => { unsubExpenses(); unsubSettlements(); unsubParticipants(); unsubGroups(); };
+            }, [user, collectionPath, settlementsPath, participantsPath, groupsPath]);
+
+            const participantNames = useMemo(() => mergeNames(
+                participants.map(person => person.name),
+                expenses.map(exp => exp.userName || 'Anónimo')
+            ), [participants, expenses]);
+            const totals = useMemo(() => calculateTotals(expenses, participantNames), [expenses, participantNames]);
+            const selectedBalance = totals.balances.find(b => nameKey(b.name) === nameKey(participantName));
+            const canWrite = !!user && dataReady && !isSubmitting;
+
+            const addParticipants = async (names) => {
+                const batch = db.batch();
+                mergeNames(names).forEach(name => {
+                    if (!participantNames.some(existing => nameKey(existing) === nameKey(name))) {
+                        batch.set(db.collection(participantsPath).doc(participantId(name)), { name, noPayment: false });
+                    }
                 });
-                
-                const participants = Object.keys(participantTotals);
-                const average = participants.length > 0 ? totalGlobal / participants.length : 0;
-                
-                const balances = participants.map(name => ({
-                    name, 
-                    paid: participantTotals[name], 
-                    diff: participantTotals[name] - average
-                }));
+                await batch.commit();
+            };
 
-                const settlements = [];
-                let dList = balances.filter(b => b.diff < -0.01).map(b => ({...b})).sort((a, b) => a.diff - b.diff);
-                let cList = balances.filter(b => b.diff > 0.01).map(b => ({...b})).sort((a, b) => b.diff - a.diff);
-                
-                let dIdx = 0, cIdx = 0;
-                while (dIdx < dList.length && cIdx < cList.length) {
-                    const amountToPay = Math.min(Math.abs(dList[dIdx].diff), cList[cIdx].diff);
-                    const settlementId = `${dList[dIdx].name}-${cList[cIdx].name}`.replace(/\s+/g, '').toLowerCase();
-                    
-                    settlements.push({ 
-                        id: settlementId,
-                        from: dList[dIdx].name, 
-                        to: cList[cIdx].name, 
-                        amount: amountToPay 
-                    });
-                    dList[dIdx].diff += amountToPay;
-                    cList[cIdx].diff -= amountToPay;
-                    if (Math.abs(dList[dIdx].diff) < 0.01) dIdx++;
-                    if (Math.abs(cList[cIdx].diff) < 0.01) cIdx++;
+            const handleAddParticipants = async (e) => {
+                e.preventDefault();
+                if (!canWrite) return;
+                const names = mergeNames(namesInput.split(/[,;\n]+/));
+                if (!names.length) return reportError("Ingresá al menos un nombre.");
+                if (names.length > 100) return reportError("Podés agregar hasta 100 nombres por vez.");
+                setIsSubmitting(true);
+                setNotice(null);
+                try {
+                    await addParticipants(names);
+                    setNamesInput('');
+                    setNotice({ type: 'success', text: 'Participantes listos. Elegí a quién cargarle el gasto.' });
+                } catch (error) {
+                    reportError("No se pudieron guardar los participantes.", error);
+                } finally {
+                    setIsSubmitting(false);
                 }
-                
-                return { totalGlobal, average, balances, settlements };
-            }, [expenses]);
+            };
+
+            const handleNoPayment = async () => {
+                if (!canWrite || editingId) return;
+                if (!selectedBalance) return reportError("Elegí un participante.");
+                if (selectedBalance.paid !== 0) return reportError("Esta persona ya tiene gastos. Revisalos antes de marcar que no pagó.");
+                setIsSubmitting(true);
+                setNotice(null);
+                try {
+                    await db.collection(participantsPath).doc(participantId(selectedBalance.name)).set({
+                        name: selectedBalance.name, noPayment: true
+                    }, { merge: true });
+                    setNotice({ type: 'success', text: `${selectedBalance.name}: no pagó. Ya está incluido en el reparto.` });
+                } catch (error) {
+                    reportError("No se pudo registrar que no pagó.", error);
+                } finally {
+                    setIsSubmitting(false);
+                }
+            };
+
+            const saveGroup = async (e) => {
+                e.preventDefault();
+                if (!canWrite) return;
+                const name = cleanName(groupName);
+                if (!name || !participantNames.length) return reportError("Ingresá un nombre de grupo y agregá participantes.");
+                if (groups.some(group => nameKey(group.name) === nameKey(name))) {
+                    return reportError("Ya existe un grupo con ese nombre. Elegí otro para no reemplazarlo.");
+                }
+                setIsSubmitting(true);
+                setNotice(null);
+                try {
+                    await db.collection(groupsPath).doc(`group-${encodeURIComponent(nameKey(name))}`).set({
+                        name, names: participantNames
+                    });
+                    setGroupName('');
+                    setNotice({ type: 'success', text: `Grupo "${name}" guardado, solo con los nombres.` });
+                } catch (error) {
+                    reportError("No se pudo guardar el grupo.", error);
+                } finally {
+                    setIsSubmitting(false);
+                }
+            };
+
+            const loadGroup = async () => {
+                if (!canWrite) return;
+                const group = groups.find(group => group.id === selectedGroup);
+                if (!group) return reportError("Elegí un grupo guardado.");
+                setIsSubmitting(true);
+                setNotice(null);
+                try {
+                    await addParticipants(group.names);
+                    setSelectedGroup('');
+                    setNotice({ type: 'success', text: `Participantes de "${group.name}" agregados, sin traer gastos anteriores.` });
+                } catch (error) {
+                    reportError("No se pudo cargar el grupo.", error);
+                } finally {
+                    setIsSubmitting(false);
+                }
+            };
 
             const handleSubmit = async (e) => {
                 e.preventDefault();
-                if (!description || !amount || !participantName || !user || isSubmitting) return;
+                if (!canWrite) return;
+                const value = Number(amount);
+                if (!description.trim() || !selectedBalance || !amount || !Number.isFinite(value) || value < 0 ||
+                    (!editingId && value === 0)) {
+                    return reportError("Elegí una persona, completá la descripción y un monto mayor a cero.");
+                }
                 
                 setIsSubmitting(true);
+                setNotice(null);
                 try {
                     const payload = {
                         description: description.trim(), 
-                        amount: parseFloat(amount), 
-                        userName: participantName.trim(),
+                        amount: value,
+                        userName: selectedBalance.name,
                         userId: user.uid, 
                         updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                     };
 
+                    const batch = db.batch();
+                    batch.set(db.collection(participantsPath).doc(participantId(selectedBalance.name)), {
+                        name: selectedBalance.name, noPayment: false
+                    }, { merge: true });
                     if (editingId) {
-                        await db.collection(collectionPath).doc(editingId).update(payload);
+                        batch.update(db.collection(collectionPath).doc(editingId), payload);
                     } else {
-                        await db.collection(collectionPath).add({
+                        batch.set(db.collection(collectionPath).doc(), {
                             ...payload,
                             createdAt: firebase.firestore.FieldValue.serverTimestamp()
                         });
                     }
+                    await batch.commit();
                     cancelEdit();
                 } catch (e) {
-                    console.error("Error al guardar:", e.message);
+                    reportError("No se pudo guardar el gasto.", e);
                 } finally {
                     setIsSubmitting(false);
                 }
@@ -220,7 +360,7 @@
                 setEditingId(exp.id);
                 setDescription(exp.description);
                 setAmount(exp.amount.toString());
-                setParticipantName(exp.userName);
+                setParticipantName(participantNames.find(name => nameKey(name) === nameKey(exp.userName || 'Anónimo')) || '');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
             };
 
@@ -241,19 +381,24 @@
             };
 
             const resetApp = async () => {
-                if (!user) return;
+                if (!canWrite) return;
                 setIsSubmitting(true);
                 try {
                     const expSnap = await db.collection(collectionPath).get();
                     const settSnap = await db.collection(settlementsPath).get();
+                    const peopleSnap = await db.collection(participantsPath).get();
                     const batch = db.batch();
                     expSnap.docs.forEach(doc => batch.delete(doc.ref));
                     settSnap.docs.forEach(doc => batch.delete(doc.ref));
+                    peopleSnap.docs.forEach(doc => batch.delete(doc.ref));
                     await batch.commit();
                     setShowResetModal(false);
                     cancelEdit();
+                    setNamesInput('');
+                    setSelectedGroup('');
+                    setNotice({ type: 'success', text: 'Juntada reiniciada. Tus grupos guardados siguen disponibles.' });
                 } catch (e) {
-                    console.error("Error al reiniciar:", e.message);
+                    reportError("No se pudo reiniciar la juntada.", e);
                 } finally {
                     setIsSubmitting(false);
                 }
@@ -285,6 +430,7 @@
                         <div className="flex items-center gap-4 self-start md:self-center">
                             <button 
                                 onClick={() => setShowResetModal(true)}
+                                disabled={!canWrite}
                                 className="flex items-center gap-2 px-4 py-2 bg-rose-50 text-rose-600 rounded-xl hover:bg-rose-100 transition-colors font-bold text-xs uppercase tracking-wider"
                             >
                                 <Icon name="refresh-ccw" className="w-4 h-4" /> Reiniciar
@@ -298,8 +444,51 @@
                         </div>
                     </header>
 
+                    {notice && (
+                        <div role={notice.type === 'error' ? 'alert' : 'status'} className={`mb-6 p-4 rounded-2xl ${notice.type === 'error' ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-800'}`}>
+                            {notice.text}
+                        </div>
+                    )}
+                    {user && !dataReady && <p role="status" className="mb-6 text-slate-500">Cargando participantes, gastos y grupos...</p>}
+
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
                         <div className="lg:col-span-7 space-y-8">
+                            <section className="bg-white p-6 md:p-8 rounded-[2.5rem] border border-slate-100 shadow-xl shadow-slate-200/50">
+                                <h2 className="text-xl font-bold mb-2 flex items-center gap-3">
+                                    <Icon name="users" className="w-5 h-5 text-emerald-600" /> Participantes de la juntada
+                                </h2>
+                                <p className="text-sm text-slate-500 mb-4">Cargá todos los nombres juntos. Mayúsculas y minúsculas cuentan como la misma persona.</p>
+                                <form onSubmit={handleAddParticipants} className="space-y-3">
+                                    <label htmlFor="participants-input" className="text-xs font-bold text-slate-400 uppercase">Nombres separados por comas o por renglón</label>
+                                    <textarea id="participants-input" rows="2" placeholder="San, Gonzo, Mati, Coco" value={namesInput} onChange={e => setNamesInput(e.target.value)} required className="w-full p-4 bg-slate-50 rounded-2xl outline-none focus:ring-2 focus:ring-emerald-500" />
+                                    <button disabled={!canWrite} className="px-5 py-3 bg-emerald-600 text-white font-bold rounded-xl hover:bg-emerald-700 disabled:opacity-50">Agregar participantes</button>
+                                </form>
+                                <div className="flex flex-wrap gap-2 my-4">
+                                    {participantNames.map(name => <span key={nameKey(name)} className="px-3 py-2 bg-emerald-50 text-emerald-800 rounded-xl text-sm font-bold">{name}</span>)}
+                                </div>
+                                <p className="text-xs text-slate-500 mb-5">Todos participan del reparto, incluso quienes no pagaron. Agregar un grupo suma nombres sin borrar los actuales.</p>
+                                <div className="border-t border-slate-100 pt-5 space-y-4">
+                                    <form onSubmit={saveGroup} className="space-y-2">
+                                        <label htmlFor="group-name" className="text-xs font-bold text-slate-400 uppercase">Guardar estos participantes como grupo</label>
+                                        <div className="flex flex-col sm:flex-row gap-2">
+                                            <input id="group-name" placeholder="Ej: Amigos del fútbol" value={groupName} onChange={e => setGroupName(e.target.value)} required className="min-w-0 flex-1 p-3 bg-slate-50 rounded-xl outline-none focus:ring-2 focus:ring-emerald-500" />
+                                            <button disabled={!canWrite || !participantNames.length} className="px-4 py-3 bg-slate-900 text-white font-bold rounded-xl disabled:opacity-50">Guardar grupo</button>
+                                        </div>
+                                    </form>
+                                    <div className="space-y-2">
+                                        <label htmlFor="saved-group" className="text-xs font-bold text-slate-400 uppercase">Reutilizar un grupo guardado</label>
+                                        <div className="flex flex-col sm:flex-row gap-2">
+                                            <select id="saved-group" value={selectedGroup} onChange={e => setSelectedGroup(e.target.value)} className="min-w-0 flex-1 p-3 bg-slate-50 rounded-xl outline-none focus:ring-2 focus:ring-emerald-500">
+                                                <option value="">Elegí un grupo</option>
+                                                {groups.map(group => <option key={group.id} value={group.id}>{group.name} ({group.names.length})</option>)}
+                                            </select>
+                                            <button type="button" onClick={loadGroup} disabled={!canWrite || !selectedGroup} className="px-4 py-3 bg-emerald-50 text-emerald-800 font-bold rounded-xl disabled:opacity-50">Usar grupo</button>
+                                        </div>
+                                    </div>
+                                    <p className="text-xs text-slate-400">Se guardan solo nombres en la nube compartida de esta app, nunca montos ni pagos.</p>
+                                </div>
+                            </section>
+
                             <section className={`bg-white p-8 rounded-[2.5rem] border ${editingId ? 'border-amber-200 ring-4 ring-amber-50' : 'border-slate-100'} shadow-2xl shadow-slate-200/50 transition-all`}>
                                 <h2 className="text-xl font-bold mb-6 flex items-center justify-between gap-3 text-slate-800">
                                     <div className="flex items-center gap-3">
@@ -315,28 +504,37 @@
                                 <form onSubmit={handleSubmit} className="space-y-4">
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                         <div className="space-y-1">
-                                            <label className="text-xs font-bold text-slate-400 ml-1 uppercase">¿Quién?</label>
-                                            <input placeholder="Ej: Mati" className="w-full p-4 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-emerald-500 font-medium" value={participantName} onChange={e => setParticipantName(e.target.value)} required />
+                                            <label htmlFor="expense-person" className="text-xs font-bold text-slate-400 ml-1 uppercase">¿Quién?</label>
+                                            <select id="expense-person" className="w-full p-4 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-emerald-500 font-medium" value={participantName} onChange={e => setParticipantName(e.target.value)} required>
+                                                <option value="">Elegí un participante</option>
+                                                {participantNames.map(name => <option key={nameKey(name)} value={name}>{name}</option>)}
+                                            </select>
                                         </div>
                                         <div className="space-y-1">
-                                            <label className="text-xs font-bold text-slate-400 ml-1 uppercase">¿Qué compró?</label>
-                                            <input placeholder="Ej: Bebidas" className="w-full p-4 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-emerald-500 font-medium" value={description} onChange={e => setDescription(e.target.value)} required />
+                                            <label htmlFor="expense-description" className="text-xs font-bold text-slate-400 ml-1 uppercase">¿Qué compró?</label>
+                                            <input id="expense-description" placeholder="Ej: Bebidas" className="w-full p-4 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-emerald-500 font-medium" value={description} onChange={e => setDescription(e.target.value)} required />
                                         </div>
                                     </div>
                                     <div className="space-y-1">
-                                        <label className="text-xs font-bold text-slate-400 ml-1 uppercase">Monto</label>
+                                        <label htmlFor="expense-amount" className="text-xs font-bold text-slate-400 ml-1 uppercase">Monto</label>
                                         <div className="relative">
                                             <span className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xl">$</span>
-                                            <input type="number" placeholder="0" className="w-full p-4 pl-10 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-emerald-500 text-xl font-black" value={amount} onChange={e => setAmount(e.target.value)} required />
+                                            <input id="expense-amount" type="number" min={editingId ? "0" : "0.01"} step="0.01" placeholder="0" className="w-full p-4 pl-10 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-emerald-500 text-xl font-black" value={amount} onChange={e => setAmount(e.target.value)} required />
                                         </div>
                                     </div>
                                     <button 
                                         type="submit"
-                                        disabled={isSubmitting || !user} 
+                                        disabled={!canWrite || !participantNames.length}
                                         className={`w-full ${editingId ? 'bg-amber-500 hover:bg-amber-600 shadow-amber-200' : 'bg-slate-900 hover:bg-slate-800 shadow-slate-200'} text-white font-bold py-5 rounded-2xl transition-all shadow-xl active:scale-[0.98] disabled:bg-slate-300 text-lg`}
                                     >
                                         {isSubmitting ? 'Guardando...' : (editingId ? 'Actualizar Gasto' : 'Registrar Gasto')}
                                     </button>
+                                    {!editingId && (
+                                        <div className="text-center space-y-2">
+                                            <button type="button" onClick={handleNoPayment} disabled={!canWrite || !selectedBalance || selectedBalance.paid !== 0} className="w-full py-3 border border-slate-200 text-slate-600 font-bold rounded-2xl hover:bg-slate-50 disabled:opacity-50">No pagó</button>
+                                            <p className="text-xs text-slate-400">Elegí la persona y tocá “No pagó”, sin completar descripción ni monto. Si después paga, cargale el gasto normalmente.</p>
+                                        </div>
+                                    )}
                                 </form>
                             </section>
 
@@ -402,7 +600,11 @@
                                             <div key={i} className="flex flex-col gap-2 p-4 rounded-2xl bg-slate-50/50 border border-slate-100">
                                                 <div className="flex justify-between items-center">
                                                     <span className="font-bold text-slate-700 capitalize">{b.name}</span>
-                                                    <span className="text-xs font-bold text-slate-400">Puso: ${b.paid.toLocaleString()}</span>
+                                                    <span className="text-xs font-bold text-slate-400">
+                                                        {b.paid === 0 && participants.some(person => nameKey(person.name) === nameKey(b.name) && person.noPayment)
+                                                            ? 'No pagó'
+                                                            : `Puso: $${b.paid.toLocaleString()}`}
+                                                    </span>
                                                 </div>
                                                 <div className="flex items-center gap-3">
                                                     <div className="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden">
@@ -477,7 +679,7 @@
                                 </div>
                                 <h3 className="text-2xl font-black text-slate-900 mb-2">¿Reiniciar todo?</h3>
                                 <p className="text-slate-500 text-sm mb-8 leading-relaxed">
-                                    Esta acción eliminará todos los gastos y estados de pago permanentemente. No se puede deshacer.
+                                    Esta acción eliminará los gastos, estados de pago y participantes de esta juntada. Los grupos guardados se conservan para reutilizarlos. No se puede deshacer.
                                 </p>
                                 <div className="flex gap-3">
                                     <button 

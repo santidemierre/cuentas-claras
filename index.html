@@ -110,6 +110,7 @@
             const [isSubmitting, setIsSubmitting] = useState(false);
             const [editingId, setEditingId] = useState(null);
             const [showResetModal, setShowResetModal] = useState(false);
+            const [showDeleteGroupModal, setShowDeleteGroupModal] = useState(false);
             const [participants, setParticipants] = useState([]);
             const [groups, setGroups] = useState([]);
             const [namesInput, setNamesInput] = useState('');
@@ -302,6 +303,28 @@
                 }
             };
 
+            const deleteGroup = async () => {
+                if (!canWrite) return;
+                const group = groups.find(group => group.id === selectedGroup);
+                if (!group) {
+                    setShowDeleteGroupModal(false);
+                    setSelectedGroup('');
+                    return reportError("El grupo ya no está disponible. Actualizá la lista e intentá de nuevo.");
+                }
+                setIsSubmitting(true);
+                setNotice(null);
+                try {
+                    await db.collection(groupsPath).doc(group.id).delete();
+                    setSelectedGroup('');
+                    setShowDeleteGroupModal(false);
+                    setNotice({ type: 'success', text: `Grupo "${group.name}" eliminado. Los participantes y gastos actuales no cambiaron.` });
+                } catch (error) {
+                    reportError("No se pudo eliminar el grupo.", error);
+                } finally {
+                    setIsSubmitting(false);
+                }
+            };
+
             const handleSubmit = async (e) => {
                 e.preventDefault();
                 if (!canWrite) return;
@@ -483,6 +506,9 @@
                                                 {groups.map(group => <option key={group.id} value={group.id}>{group.name} ({group.names.length})</option>)}
                                             </select>
                                             <button type="button" onClick={loadGroup} disabled={!canWrite || !selectedGroup} className="px-4 py-3 bg-emerald-50 text-emerald-800 font-bold rounded-xl disabled:opacity-50">Usar grupo</button>
+                                            <button type="button" onClick={() => setShowDeleteGroupModal(true)} disabled={!canWrite || !selectedGroup} className="flex items-center justify-center gap-2 px-4 py-3 bg-rose-50 text-rose-700 font-bold rounded-xl hover:bg-rose-100 disabled:opacity-50">
+                                                <Icon name="trash-2" className="w-4 h-4" /> Eliminar grupo
+                                            </button>
                                         </div>
                                     </div>
                                     <p className="text-xs text-slate-400">Se guardan solo nombres en la nube compartida de esta app, nunca montos ni pagos.</p>
@@ -674,6 +700,36 @@
                             </section>
                         </div>
                     </div>
+
+                    {showDeleteGroupModal && selectedGroup && (
+                        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 modal-overlay">
+                            <div role="dialog" aria-modal="true" aria-labelledby="delete-group-title" className="bg-white rounded-[2rem] p-8 max-w-sm w-full shadow-2xl">
+                                <div className="bg-rose-50 w-16 h-16 rounded-2xl flex items-center justify-center text-rose-500 mb-6">
+                                    <Icon name="trash-2" className="w-8 h-8" />
+                                </div>
+                                <h3 id="delete-group-title" className="text-2xl font-black text-slate-900 mb-2">¿Eliminar grupo?</h3>
+                                <p className="text-slate-500 text-sm mb-8 leading-relaxed">
+                                    Se eliminará “{groups.find(group => group.id === selectedGroup)?.name || 'este grupo'}” de tus grupos guardados. Los participantes y gastos actuales no se modificarán.
+                                </p>
+                                <div className="flex gap-3">
+                                    <button
+                                        onClick={() => setShowDeleteGroupModal(false)}
+                                        disabled={isSubmitting}
+                                        className="flex-1 py-4 bg-slate-100 text-slate-500 font-bold rounded-xl hover:bg-slate-200 transition-colors uppercase text-xs disabled:opacity-50"
+                                    >
+                                        Cancelar
+                                    </button>
+                                    <button
+                                        onClick={deleteGroup}
+                                        disabled={isSubmitting}
+                                        className="flex-1 py-4 bg-rose-500 text-white font-bold rounded-xl hover:bg-rose-600 transition-colors uppercase text-xs shadow-lg shadow-rose-200 disabled:opacity-50"
+                                    >
+                                        {isSubmitting ? 'Eliminando...' : 'Eliminar'}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
                     {showResetModal && (
                         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 modal-overlay">

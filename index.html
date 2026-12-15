@@ -4,6 +4,11 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>cuentasClaras - Gastos Compartidos</title>
+    <meta name="theme-color" content="#10b981">
+    <meta name="description" content="Gastos compartidos sin vueltas.">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="icon" href="./icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="./icon-192.png">
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
     <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
@@ -22,8 +27,30 @@
 <body class="bg-neutral-50 text-slate-800">
     <div id="root"></div>
 
+    <script>
+        window.deferredInstallPrompt = null;
+        window.addEventListener('beforeinstallprompt', (event) => {
+            event.preventDefault();
+            window.deferredInstallPrompt = event;
+            window.dispatchEvent(new Event('pwa-install-available'));
+        });
+
+        window.addEventListener('appinstalled', () => {
+            window.deferredInstallPrompt = null;
+            window.dispatchEvent(new Event('pwa-app-installed'));
+        });
+
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./service-worker.js')
+                    .catch(error => console.error('No se pudo registrar el service worker:', error));
+            });
+        }
+    </script>
+
     <script type="text/babel">
         const { useState, useEffect, useMemo } = React;
+        const installDismissedKey = 'cuentasClaras-install-dismissed';
         
         const myFirebaseConfig = {
             apiKey: "AIzaSyAlJuM9BWiZMI_grmxJDL91aFao_XM2wCQ",
@@ -118,6 +145,61 @@
             const [selectedGroup, setSelectedGroup] = useState('');
             const [notice, setNotice] = useState(null);
             const [dataReady, setDataReady] = useState(false);
+            const [showInstallModal, setShowInstallModal] = useState(false);
+            const [showInstallHelp, setShowInstallHelp] = useState(false);
+            const [hasNativeInstall, setHasNativeInstall] = useState(false);
+            const [isAppInstalled, setIsAppInstalled] = useState(false);
+
+            useEffect(() => {
+                const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+                setIsAppInstalled(isStandalone);
+
+                if (!isStandalone && !localStorage.getItem(installDismissedKey)) {
+                    setShowInstallModal(true);
+                }
+
+                const onInstallAvailable = () => {
+                    setHasNativeInstall(true);
+                };
+                const onAppInstalled = () => {
+                    setIsAppInstalled(true);
+                    setShowInstallModal(false);
+                };
+
+                if (window.deferredInstallPrompt) onInstallAvailable();
+                window.addEventListener('pwa-install-available', onInstallAvailable);
+                window.addEventListener('pwa-app-installed', onAppInstalled);
+
+                return () => {
+                    window.removeEventListener('pwa-install-available', onInstallAvailable);
+                    window.removeEventListener('pwa-app-installed', onAppInstalled);
+                };
+            }, []);
+
+            const dismissInstallModal = () => {
+                localStorage.setItem(installDismissedKey, 'true');
+                setShowInstallModal(false);
+                setShowInstallHelp(false);
+            };
+
+            const installApp = async () => {
+                if (!window.deferredInstallPrompt) {
+                    setShowInstallHelp(true);
+                    return;
+                }
+
+                try {
+                    await window.deferredInstallPrompt.prompt();
+                    const { outcome } = await window.deferredInstallPrompt.userChoice;
+                    window.deferredInstallPrompt = null;
+                    setHasNativeInstall(false);
+                    if (outcome === 'accepted') setIsAppInstalled(true);
+                    dismissInstallModal();
+                } catch (error) {
+                    console.error('No se pudo abrir la instalación de la app:', error);
+                    setNotice({ type: 'error', text: 'No se pudo abrir la instalación. Probá desde el menú del navegador.' });
+                }
+            };
 
             // Manejo de Autenticación - Regla 3: Auth antes de Queries
             useEffect(() => {
@@ -451,6 +533,15 @@
                             </div>
                         </div>
                         <div className="flex items-center gap-4 self-start md:self-center">
+                            {!isAppInstalled && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowInstallModal(true)}
+                                    className="flex items-center gap-2 px-4 py-2 bg-emerald-50 text-emerald-700 rounded-xl hover:bg-emerald-100 transition-colors font-bold text-xs"
+                                >
+                                    <Icon name="download" className="w-4 h-4" /> Instalar app
+                                </button>
+                            )}
                             <button 
                                 onClick={() => setShowResetModal(true)}
                                 disabled={!canWrite}
@@ -470,6 +561,43 @@
                     {notice && (
                         <div role={notice.type === 'error' ? 'alert' : 'status'} className={`mb-6 p-4 rounded-2xl ${notice.type === 'error' ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-800'}`}>
                             {notice.text}
+                        </div>
+                    )}
+                    {showInstallModal && !isAppInstalled && (
+                        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 modal-overlay">
+                            <div role="dialog" aria-modal="true" aria-labelledby="install-app-title" className="bg-white rounded-[2rem] p-8 max-w-sm w-full shadow-2xl">
+                                <div className="bg-emerald-50 w-16 h-16 rounded-2xl flex items-center justify-center mb-6">
+                                    <img src="./icon.svg" alt="" className="w-12 h-12" />
+                                </div>
+                                <h2 id="install-app-title" className="text-2xl font-black text-slate-900 mb-2">
+                                    {showInstallHelp ? 'Cómo instalar cuentasClaras' : 'Usá cuentasClaras como app'}
+                                </h2>
+                                <p className="text-slate-500 text-sm mb-8 leading-relaxed">
+                                    {showInstallHelp
+                                        ? /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+                                            ? 'En Safari, tocá Compartir y elegí “Añadir a pantalla de inicio”.'
+                                            : 'Abrí el menú de tu navegador y elegí “Instalar app” o “Añadir a pantalla de inicio”.'
+                                        : 'Agregala a tu pantalla de inicio con el ícono de cuentasClaras para abrirla como una app.'}
+                                </p>
+                                <div className="flex gap-3">
+                                    <button
+                                        type="button"
+                                        onClick={dismissInstallModal}
+                                        className="flex-1 py-4 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200 transition-colors text-sm"
+                                    >
+                                        {showInstallHelp ? 'Entendido' : 'Ahora no'}
+                                    </button>
+                                    {!showInstallHelp && (
+                                        <button
+                                            type="button"
+                                            onClick={installApp}
+                                            className="flex-1 py-4 bg-emerald-600 text-white font-bold rounded-xl hover:bg-emerald-700 transition-colors text-sm"
+                                        >
+                                            {hasNativeInstall ? 'Instalar' : 'Ver cómo instalarla'}
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
                         </div>
                     )}
                     {user && !dataReady && <p role="status" className="mb-6 text-slate-500">Cargando participantes, gastos y grupos...</p>}
